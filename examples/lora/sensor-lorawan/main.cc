@@ -14,6 +14,8 @@
 
 // Include some libtock-c helpers
 #include <libtock-sync/sensors/humidity.h>
+#include <libtock-sync/sensors/moisture.h>
+#include <libtock-sync/sensors/rainfall.h>
 #include <libtock-sync/sensors/temperature.h>
 #include <libtock-sync/storage/kv.h>
 
@@ -29,7 +31,7 @@ uint8_t nwkKey[16] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 const LoRaWANBand_t* Region = &AU915;
 const uint8_t subBand       = 2;
 
-#define MAX_PAYLOAD_SIZE 10
+#define MAX_PAYLOAD_SIZE 20
 
 #define JOIN_EUI_KEY_LEN  8
 uint8_t join_eui_key_buf[JOIN_EUI_KEY_LEN] = "joinEUI";
@@ -171,6 +173,21 @@ static int retrieve_keys(void) {
   return 0;
 }
 
+static bool within_percent(int current, int past) {
+  int lowest  = (past * 80) / 100;
+  int highest = (past * 120) / 100;
+
+  if (past == 0 && current != 0) {
+    return true;
+  }
+
+  if (lowest <= current && current <= highest) {
+    return false;
+  }
+
+  return true;
+}
+
 // the entry point for the program
 int main(void) {
   CayenneLPP Payload(MAX_PAYLOAD_SIZE);
@@ -221,35 +238,107 @@ int main(void) {
   hal->detachInterrupt(RADIOLIB_RADIO_DIO_1);
   hal->pinMode(RADIOLIB_RADIO_DIO_1, TOCK_RADIOLIB_PIN_INPUT);
 
-  int temp = 0;
-  int humi = 0;
+  bool temp_exists = false;
+  bool humi_exists = false;
+  bool mois_exists = false;
+  bool rain_exists = false;
+  int temp = 0, past_temp = -1;
+  int humi = 0, past_humi = -1;
+  int mois = 0, past_mois = -1;
+  uint32_t rain = 0, past_rain = -1;
+  int loop_skip_count = 0;
+
+  printf("Probing sensors.\r\n");
+
+  if (libtocksync_temperature_exists()) {
+    printf("Temperature sensor exists.\r\n");
+    temp_exists = true;
+  }
+
+  if (libtocksync_humidity_exists()) {
+    printf("Humidity sensor exists.\r\n");
+    humi_exists = true;
+  }
+
+  if (libtock_moisture_exists()) {
+    printf("Moisture sensor exists.\r\n");
+    mois_exists = true;
+  }
+
+  if (libtocksync_rainfall_exists()) {
+    printf("Rainfall sensor exists.\r\n");
+    rain_exists = true;
+  }
 
   // loop forever
   for ( ;;) {
     Payload.reset();
 
+    printf("Reading sensor data\r\n");
+
     // Read some sensor data from the board
-    libtocksync_temperature_read(&temp);
-    libtocksync_humidity_read(&humi);
+    if (temp_exists) {
+      if (libtocksync_temperature_read(&temp) == RETURNCODE_SUCCESS) {
+        printf("Temperature: %d\r\n", temp);
+        Payload.addTemperature(0, (float) temp / 100);
+      }
+    }
+    if (humi_exists) {
+      if (libtocksync_humidity_read(&humi) == RETURNCODE_SUCCESS) {
+        printf("Humidity: %d\r\n", humi);
+        Payload.addRelativeHumidity(0, (float) humi / 100);
+      }
+    }
+    if (mois_exists) {
+      if (libtocksync_moisture_read(&mois) == RETURNCODE_SUCCESS) {
+        printf("Moisture: %d\r\n", mois);
+        Payload.addRelativeHumidity(1, (float) mois / 100);
+      }
+    }
+    if (rain_exists) {
+      if (libtocksync_rainfall_read(&rain, 1) == RETURNCODE_SUCCESS) {
+        printf("Rainfall in last hour: %d\r\n", rain);
+        Payload.addAnalogInput(0, (float) rain / 1000);
+      }
+      if (libtocksync_rainfall_read(&rain, 24) == RETURNCODE_SUCCESS) {
+        printf("Rainfall in last 24 hours: %d\r\n", rain);
+        Payload.addAnalogInput(1, (float) rain / 1000);
+      }
+    }
 
-    Payload.addTemperature(0, temp);
-    Payload.addRelativeHumidity(0, humi);
+    if ((within_percent(temp, past_temp) ||
+         within_percent(humi, past_humi) ||
+         within_percent(mois, past_mois) ||
+         within_percent(rain, past_rain) ||
+         loop_skip_count >= 11) &&
+        Payload.getSize() > 0) {
+      printf("[SX1261] Transmitting\r\n");
 
-    printf("[SX1261] Transmitting\r\n");
+      past_temp = temp;
+      past_humi = humi;
+      past_mois = mois;
+      past_rain = rain;
 
-    state = node.sendReceive(Payload.getBuffer(), Payload.getSize());
+      // Avoid transmit delays if the timer wraps around by clearing the
+      // next transmit schedule
+      node.scheduleTransmission(0);
 
-    if (state >= 0) {
-      // the packet was successfully transmitted
-      printf("success!\r\n");
+      state = node.sendReceive(Payload.getBuffer(), Payload.getSize());
+
+      if (state >= 0) {
+        // the packet was successfully transmitted
+        printf("success!\r\n");
+      } else {
+        printf("failed to transmit, code %d\r\n", state);
+      }
+
+      loop_skip_count = 0;
     } else {
-      printf("failed, code %d\r\n", state);
+      loop_skip_count++;
     }
 
-    printf("Waiting 60 minutes before transmitting again\r\n");
-    for (int i = 0; i < 60; i++) {
-      hal->delay(60 * 1000);
-    }
+    // Never transmit more than once every 10 minutes.
+    hal->delay(10 * 60 * 1000);
   }
 
   return 0;
