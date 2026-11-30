@@ -55,12 +55,13 @@ struct hdr {
   // Used by relocatable RISC-V apps to copy their code to RAM.
   //
   // 40: Offset of the code in flash from the start of the application binary.
+  //     The code is placed at the start of the application's memory region.
   uint32_t text_sym_start;
-  // 44: Offset of where the code needs to be placed in memory from the start
-  //     of the application's memory region.
-  uint32_t text_start;
-  // 48: Size of the code.
+  // 44: Size of the code.
   uint32_t text_size;
+  // 48: Offset of the top of the stack from the start of the application's
+  //     memory region.
+  uint32_t stack_top;
 #endif
 };
 
@@ -181,6 +182,15 @@ void _start(void* app_start __attribute__((unused)),
     // Compute the stack top.
     //
     // struct hdr* myhdr = (struct hdr*) app_start;
+#if defined(TOCK_RISCV_RELOCATABLE)
+    // Align the stack top to 16 bytes. Rounding down since padding is below
+    // stacktop.
+    //
+    // uint32_t stacktop = (((uint32_t) mem_start + myhdr->stack_top) & 0xfffffff0);
+    "lw   t0, 48(a0)\n"         // t0 = myhdr->stack_top
+    "add  t0, t0, a1\n"         // t0 = mem_start + myhdr->stack_top
+    "andi t0, t0, -16\n"        // t0 = (mem_start + myhdr->stack_top) & ~0xf
+#else
     // uint32_t stacktop = (((uint32_t) mem_start + myhdr->stack_size + 7) & 0xfffffff8);
     "lw   t0, 36(a0)\n"         // t0 = myhdr->stack_size
     "addi t0, t0, 7\n"          // t0 = myhdr->stack_size + 7
@@ -188,6 +198,7 @@ void _start(void* app_start __attribute__((unused)),
     "li   t1, 7\n"              // t1 = 7
     "not  t1, t1\n"             // t1 = ~0x7
     "and  t0, t0, t1\n"         // t0 = (mem_start + myhdr->stack_size + 7) & ~0x7
+#endif
     //
     // Compute the app data size and where initial app brk should go.
     // This includes the GOT, data, and BSS sections. However, we can't be sure
@@ -250,13 +261,12 @@ void _start(void* app_start __attribute__((unused)),
     "ecall\n"                   // memop
 
 #if defined(TOCK_RISCV_RELOCATABLE)
-    // Copy the code from flash into memory.
-    // memcpy(mem_start + text_start, app_start + text_sym_start, text_size);
+    // Copy the code from flash to the start of memory.
+    // memcpy(mem_start, app_start + text_sym_start, text_size);
     "lw   t0, 40(s0)\n"         // t0 = myhdr->text_sym_start
     "add  t0, t0, s0\n"         // t0 = src = app_start + text_sym_start
-    "lw   t1, 44(s0)\n"         // t1 = myhdr->text_start
-    "add  t1, t1, s2\n"         // t1 = dst = mem_start + text_start
-    "lw   t2, 48(s0)\n"         // t2 = myhdr->text_size
+    "mv   t1, s2\n"             // t1 = dst = mem_start
+    "lw   t2, 44(s0)\n"         // t2 = myhdr->text_size
     "add  t2, t2, t0\n"         // t2 = end = src + text_size
     "sub  t3, t1, t0\n"         // t3 = dst - src = how far the code moves
 

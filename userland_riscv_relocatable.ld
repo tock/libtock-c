@@ -1,7 +1,7 @@
 /* Userland Layout for Relocatable 32-bit RISC-V Apps
  *
- * A linker script where the code is linked to run from the app's RAM. crt0
- * copies the code there at startup to make this work.
+ * A linker script where the code is linked to run from the start of the app's
+ * RAM. crt0 copies the code there at startup to make this work.
  */
 
 /* Memory Spaces Definitions, 448K flash, 128K ram */
@@ -43,8 +43,8 @@ SECTIONS {
          *    uint32_t reldata_start;
          *    uint32_t stack_size;
          *    uint32_t text_sym_start;
-         *    uint32_t text_start;
          *    uint32_t text_size;
+         *    uint32_t stack_top;
          *  };
          */
         /* Offset of GOT symbols in flash from the start of the application
@@ -76,11 +76,11 @@ SECTIONS {
         /* Offset of the code in flash from the start of the application
          * binary. */
         LONG(LOADADDR(.text) - ORIGIN(FLASH));
-        /* Offset of where the code will be placed in memory from the
-         * beginning of the app's assigned memory. */
-        LONG(_text - ORIGIN(SRAM));
         /* Size of the code. */
         LONG(SIZEOF(.text));
+        /* Offset of the top of the stack from the beginning of the app's
+         * assigned memory. */
+        LONG(_estack - ORIGIN(SRAM));
     } > FLASH =0xFF
 
     /* App state section. Used for persistent app data.
@@ -93,11 +93,10 @@ SECTIONS {
         . = ALIGN(4); /* Make sure we're word-aligned here */
     } > FLASH =0xFF
 
-    /* Need to reserve room for the stack in the linker file. This makes the
-     * _got addresses used by the compiler match what they will be when the
-     * app is loaded into memory.
+    /* Text section, Code! It is stored in flash, and crt0 copies it to the
+     * start of RAM.
      */
-    .stack :
+    .text :
     {
         /* elf2tab requires that the `_SRAM_ORIGIN` symbol be present to
 		 * mark the first address in the SRAM memory. Since ELF files do
@@ -108,24 +107,6 @@ SECTIONS {
 		 */
 	    _sram_origin = .;
 
-        /* Be conservative about our alignment for the stack. Different
-         * architectures require different values (8 for ARM, 16 for RISC-V),
-         * so we choose the largest value. In practice, this likely will not
-         * matter since the start of SRAM is unlikely to be at a very peculiar
-         * address.
-         */
-        . = ALIGN(16);
-        _stack = .;
-        . = _stack + STACK_SIZE;
-        . = ALIGN(16);
-    } > SRAM
-
-    /* Text section, Code! It is stored in flash, and crt0 copies it to RAM,
-     * right after the stack.
-     */
-    .text :
-    {
-        . = ALIGN(4);
         _text = .;
         KEEP (*(.start))
         *(.text*)
@@ -136,6 +117,24 @@ SECTIONS {
         *(.gcc_except_table*)
         . = ALIGN(4); /* Make sure we're word-aligned here */
     } > SRAM AT > FLASH
+
+    /* Need to reserve room for the stack in the linker file. This makes the
+     * _got addresses used by the compiler match what they will be when the
+     * app is loaded into memory.
+     */
+    .stack :
+    {
+        _stack = .;
+        . = _stack + STACK_SIZE;
+    } > SRAM
+
+    /* Add 16 bytes of padding because we may need to round down to align
+     * stack to 16-byte boundary. */
+    .stack_pad :
+    {
+        . = . + 16;
+        _estack = .;
+    } > SRAM
 
     /* Global Offset Table */
     .got :
@@ -185,6 +184,8 @@ SECTIONS {
  */
 _start_flash = LOADADDR(.text) + (_start - ADDR(.text));
 
+ASSERT(_text == ORIGIN(SRAM), "
+The code must be at the start of RAM for crt0 setup to be correct.");
 ASSERT(_got <= _bss, "
 The GOT section must be before the BSS section for crt0 setup to be correct.");
 ASSERT(_data <= _bss, "
