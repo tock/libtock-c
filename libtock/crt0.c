@@ -280,6 +280,14 @@ void _start(void* app_start __attribute__((unused)),
     "j    1b\n"                 // loop back
     "2:\n"
 
+    // Make the code read and execute only.
+    //
+    // memop(12, text_size);
+    "li  a4, 5\n"               // a4 = 5   // memop syscall
+    "li  a0, 12\n"              // a0 = 12
+    "lw  a1, 44(s0)\n"          // a1 = myhdr->text_size
+    "ecall\n"                   // memop
+
     // fence.i to ensure that the instruction cache is updated with the new code.
     ".option push\n"
     ".option arch, +zifencei\n"
