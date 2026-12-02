@@ -199,7 +199,7 @@ endef
 # generated
 define BUILD_RULES
 
-$$(BUILDDIR)/$(1)/$(2).custom.ld: $$(LAYOUT) | $$(BUILDDIR)/$(1)
+$$(BUILDDIR)/$(1)/$(2).custom.ld: $$(or $$(LAYOUT_$(1)),$$(LAYOUT)) | $$(BUILDDIR)/$(1)
 	@# Start with a copy of the template / generic ld script
 	$$(Q)cp $$< $$@
 	@# #616 #635: sed is not cross-platform
@@ -269,7 +269,7 @@ ifdef RAM_START
   endif
 endif
 
-$$(BUILDDIR)/$(1)/$(2).userland_debug.ld: $$(TOCK_USERLAND_BASE_DIR)/userland_generic.ld $$(BUILDDIR)/$(1)/$(2).elf _FORCE_USERLAND_DEBUG_LD | $$(BUILDDIR)/$(1)
+$$(BUILDDIR)/$(1)/$(2).userland_debug.ld: $$(or $$(LAYOUT_$(1)),$$(LAYOUT)) $$(BUILDDIR)/$(1)/$(2).elf _FORCE_USERLAND_DEBUG_LD | $$(BUILDDIR)/$(1)
 ifndef _USERLAND_DEBUG_ALL_NEEDED_VARS
 	@echo "ERROR: Required variables RAM_START and FLASH_INIT are not set."
 	@echo "       These are needed to compute the offset your program was loaded at."
