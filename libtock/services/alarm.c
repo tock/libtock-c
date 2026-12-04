@@ -152,20 +152,37 @@ static libtock_alarm_ticks_t* root_peek(void) {
  * 1. callbacks are allowed to set or cancel any alarm,
  * 2. alarms set by callbacks have a reference no later than `now`, so the
  *    expiration check stays valid.
+ *
+ * A single upcall fires at most as many alarms as had expired when it
+ * started. Alarms that expire while callbacks run, including alarms set by
+ * a callback that have already expired (e.g., a zero-length repeating
+ * alarm), are left to the next upcall, which the kernel delivers right away.
+ * Otherwise, a callback that keeps re-setting an expired alarm would keep
+ * this upcall running forever and starve the rest of the application.
  */
 static void alarm_upcall(__attribute__ ((unused)) int   kernel_now,
                          __attribute__ ((unused)) int   scheduled,
                          __attribute__ ((unused)) int   unused2,
                          __attribute__ ((unused)) void* opaque) {
-  for (libtock_alarm_ticks_t* head = root_peek(); head != NULL; head = root_peek()) {
-    uint32_t now;
-    libtock_alarm_command_read(&now);
+  uint32_t now;
+  libtock_alarm_command_read(&now);
 
+  size_t to_fire = 0;
+  for (libtock_alarm_ticks_t* cur = root_peek(); cur != NULL && remaining_ticks(cur, now) <= 0; cur = cur->next) {
+    to_fire++;
+  }
+
+  for ( ; to_fire > 0; to_fire--) {
+    libtock_alarm_ticks_t* head = root_peek();
+    if (head == NULL) {
+      break;
+    }
+
+    libtock_alarm_command_read(&now);
     if (remaining_ticks(head, now) > 0) {
       // Not expired yet. As the list is ordered, no other alarm has
-      // expired. Make sure the kernel will notify us when it does.
-      libtock_alarm_command_set_absolute(head->reference, head->dt);
-      return;
+      // expired.
+      break;
     }
 
     root_pop();
@@ -173,6 +190,13 @@ static void alarm_upcall(__attribute__ ((unused)) int   kernel_now,
       uint32_t expiration = head->reference + head->dt;
       head->callback(now, expiration, head->ud);
     }
+  }
+
+  // Make sure the kernel will notify us when the next alarm expires
+  // (immediately, if it already has).
+  libtock_alarm_ticks_t* head = root_peek();
+  if (head != NULL) {
+    libtock_alarm_command_set_absolute(head->reference, head->dt);
   }
 }
 
