@@ -5,37 +5,20 @@
 #include "alarm.h"
 
 
-#define MAX_TICKS UINT32_MAX
-
-/** \brief Checks if `now` is between `reference` and `dt`, meaning
- *  the alarm has not yet expired.
- *
- * Invariants:
- * 1. `now` hasn't wrapped `reference`, i.e., in an infinite space,
- *    `now` - `reference` <= MAX_TICKS
- * 2. `dt` is at most MAX_TICKS, such that `reference + dt` at most
- *     wraps back to `reference`.
- * 3. `now` happens after `reference`, so if `now` is not "within"
- *    `reference` and `dt`, it is after, not before.
- * 4. `now` may be larger or smaller than `reference` since ticks
- *    wrap.
- *
- * Corrolaries:
- * - if `now` is larger than `reference`, `now - reference` is
- *   directly comparable to `dt` (1 & 2)
- * - if `now` is less than reference, `now - reference` wraps, and is
- * - comparable to `dt` because `now` is guaranteed to happened after
- *   `reference` (3)
- *
- * The result is that the check is fairly simple, but its simplicitly
- * relies specifically on `now` never happening before `reference`,
- * and thus tied to the specific logic in `alarm_upcall` (see inline
- * comment on delaying executing callbacks until after checking all
- * outstanding alarms).
- */
-static bool is_within(uint32_t now, uint32_t reference, uint32_t dt) {
-  return now - reference < dt;
-}
+// Longest single alarm scheduled by `libtock_alarm_in_ms`. longer alarms
+// are split into several consecutive alarms.
+//
+// This is half of the 32-bit tick range, rather than the full
+// range. An alarm is recognized as expired by comparing the ticks
+// elapsed since its reference (`now - reference`, modulo 2^32) to its
+// `dt`. For an alarm with `dt` close to 2^32, even a slight delay in
+// handling its upcall makes `now - reference` wrap around, and the
+// alarm then appears to have almost 2^32 ticks left, delaying it and
+// every alarm queued behind it. Keeping alarms within half of the
+// range tolerates up to 2^31 ticks of late. That's ~2 seconds on a
+// 1GHz timer more than ~4 minutes on a more standard 10MHz or below
+// timer.
+#define MAX_TICKS (UINT32_MAX / 2)
 
 /** \brief Convert milliseconds to clock ticks
  *
@@ -101,67 +84,42 @@ uint32_t libtock_alarm_ticks_to_ms(uint32_t ticks) {
 
 static libtock_alarm_ticks_t* root = NULL;
 
+/** \brief Number of ticks until `alarm` expires, relative to `now`.
+ *
+ * Negative (or zero) if the alarm has expired.
+ */
+static int64_t remaining_ticks(const libtock_alarm_ticks_t* alarm, uint32_t now) {
+  uint32_t elapsed = now - alarm->reference;
+  return (int64_t)alarm->dt - (int64_t)elapsed;
+}
+
+/** \brief Insert `alarm` into the list of outstanding alarms, ordered by
+ * expiration time.
+ *
+ * Alarms with equal expirations are kept in insertion order.
+ */
 static void root_insert(libtock_alarm_ticks_t* alarm) {
-  // We want to insert the new alarm just before an existing alarm
-  // that should expire next after it, as `alarm_upcall` breaks as
-  // soon as it finds an alarm that should not fire yet. To do so, we
-  // need to account for an empty list, a non-empty list where the new
-  // alarm should be last, as well as computing relative expirations
-  // when alarm expirations may overflow the clock 0 or 1 times.
+  uint32_t now;
+  libtock_alarm_command_read(&now);
+  int64_t new_remaining = remaining_ticks(alarm, now);
 
-  if (root == NULL) {
-    root       = alarm;
-    root->next = NULL;
-    root->prev = NULL;
-    return;
-  }
-
-  // Compute the tick value at which the new alarm will expire.
-  uint32_t new_expiration = alarm->reference + alarm->dt;
-  // Determine whether the clock overflows before the new alarm
-  // expires. Because ticks are 32-bit, a clock can overflow at most
-  // once before a 32-bit alarm fires.
-  bool new_overflows = alarm->reference > (UINT32_MAX - alarm->dt);
-
-  libtock_alarm_ticks_t** cur = &root;
   libtock_alarm_ticks_t* prev = NULL;
-  while (*cur != NULL) {
-    // Compute the tick value at which this alarm will expire.
-    uint32_t cur_expiration = (*cur)->reference + (*cur)->dt;
-    // Determine whether the clock overflows before this alarm
-    // expires.
-    bool cur_overflows = (*cur)->reference > (UINT32_MAX - (*cur)->dt);
-
-    // This alarm (`cur`) happens after the new alarm (`alarm`) if:
-    //
-    // - both overflow or neither overflow and cur expiration is
-    //   larger than the new expiration
-    // - only cur overflows, cur's reference is before new reference
-    //   (both started this epoch, cur must expire next epoch)
-    // - only cur overflows, cur's reference is after new reference
-    //   (cur started in previous epoch, cur also must expire this
-    //   epoch) and cur's expiration is larger than the new
-    //   expiration.
-    //
-    // If the new alarm overflows and this alarm doesn't, this alarm
-    // happens _before_ the new alarm.
-    if (((cur_overflows == new_overflows) && (cur_expiration > new_expiration)) ||
-        (cur_overflows && ((*cur)->reference < alarm->reference || cur_expiration > new_expiration))) {
-      // insert before
-      libtock_alarm_ticks_t* tmp = *cur;
-      *cur        = alarm;
-      alarm->next = tmp;
-      alarm->prev = prev;
-      tmp->prev   = alarm;
-      return;
-    }
-    prev = *cur;
-    cur  = &prev->next;
+  libtock_alarm_ticks_t* cur  = root;
+  while (cur != NULL && remaining_ticks(cur, now) <= new_remaining) {
+    prev = cur;
+    cur  = cur->next;
   }
-  // didn't return, so prev points to the last in the list
-  prev->next  = alarm;
+
   alarm->prev = prev;
-  alarm->next = NULL;
+  alarm->next = cur;
+  if (cur != NULL) {
+    cur->prev = alarm;
+  }
+  if (prev != NULL) {
+    prev->next = alarm;
+  } else {
+    root = alarm;
+  }
 }
 
 static libtock_alarm_ticks_t* root_pop(void) {
@@ -174,6 +132,7 @@ static libtock_alarm_ticks_t* root_pop(void) {
       root->prev = NULL;
     }
     res->next = NULL;
+    res->prev = NULL;
     return res;
   }
 }
@@ -184,114 +143,59 @@ static libtock_alarm_ticks_t* root_peek(void) {
 
 /** \brief Upcall for internal virtual alarms
  *
- * This upcall checks the ordered list of outstanding alarms for
- * expired alarms, removes them from the list, and invokes their
- * callbacks.
+ * Fires all expired alarms, in expiration order then re-arms the
+ * kernel alarm for the earliest outstanding alarm, if any.
  *
- * Invariants:
- * 1. The list of outstanding alarms is ordered by absolute expiration time.
- * 2. The alarm event that invoked this upcall is for the current `head` of the list.
- * 3. No alarms are added (or re-added) to the list between while
- *    iterating through alarms
- * 4. For each alarm, `alarm->dt < MAX_TICKS + 1`
+ * Alarms are popped from the list one at a time, right before invoking
+ * their callback, and `now` is re-read after each callback. This way:
  *
- * Corrollaries:
- * - If the head of the list hasn't expired, no alarms in the tail of
- *   the list have expired (1)
- * - `scheduled` happens after `head->reference` (2)
- * - `scheduled` happens before `head->reference + MAX_TICKS + 1` (4)
- * - For each alarm in the list, `now` happens after
- *   `alarm->reference` (2, 3)
- * - For each alarm, `scheduled` cannot have cannot have wrapped
- *   `alarm->reference` (1, 4)
- * - For each alarm, if `scheduled` and `now` are not on the same side of
- *   `alarm->reference`, the alarm must have expired (1, 4)
+ * 1. callbacks are allowed to set or cancel any alarm,
+ * 2. alarms set by callbacks have a reference no later than `now`, so the
+ *    expiration check stays valid.
  *
- * Critically, this upcall cannot allow any alarms to be added to the
- * ordered list while iterating by invoking upcalls, as that could
- * violate invariant (3) and result in `now` happening before some
- * `alarm->reference`.
- *
- * Some alarms that expire between `now` and the end of the upcall may
- * be "missed", which may mean they are delivered later. They should
- * still show up first in the list at the end, so will fire next.
+ * A single upcall fires at most as many alarms as had expired when it
+ * started. Alarms that expire while callbacks run, including alarms set by
+ * a callback that have already expired (e.g., a zero-length repeating
+ * alarm), are left to the next upcall, which the kernel delivers right away.
+ * Otherwise, a callback that keeps re-setting an expired alarm would keep
+ * this upcall running forever and starve the rest of the application.
  */
 static void alarm_upcall(__attribute__ ((unused)) int   kernel_now,
-                         int                            scheduled0,
+                         __attribute__ ((unused)) int   scheduled,
                          __attribute__ ((unused)) int   unused2,
                          __attribute__ ((unused)) void* opaque) {
-  // `tocall` is a temporary list to keep track of expired alarms to call later.
-  libtock_alarm_ticks_t* tocall      = NULL;
-  libtock_alarm_ticks_t* tocall_last = NULL;
-
-  // We want `scheduled` as unsigned so wrapping math works out correctly.
-  uint32_t scheduled = scheduled0;
-
-  // Take the current tick value. We could use `kernel_now`, but would
-  // potentially unnecessarily delay some alarms.
   uint32_t now;
   libtock_alarm_command_read(&now);
 
-  // We know this upcall is associated with the head, so it's easier
-  // to deal with.
-  libtock_alarm_ticks_t* head = root_pop();
+  size_t to_fire = 0;
+  for (libtock_alarm_ticks_t* cur = root_peek(); cur != NULL && remaining_ticks(cur, now) <= 0; cur = cur->next) {
+    to_fire++;
+  }
 
-  // Formally, we should be able to just add head to
-  // `tocall`, but let's just be defensive just in case there is an
-  // errant alarm.
-  assert(head != NULL && !is_within(scheduled, head->reference, head->dt));
-  head->next  = NULL;
-  head->prev  = NULL;
-  tocall      = head;
-  tocall_last = head;
-
-  // Now iterate through the remaining alarms in case any of them have
-  // also expired.
-  for (libtock_alarm_ticks_t* alarm = root_peek(); alarm != NULL; alarm = root_peek()) {
-    // has the alarm not expired yet?
-    // Three cases:
-    //   1. scheduled - reference is larger than now - reference:
-    //      ticks have wrapped reference, alarm must have expired.
-    //   2. scheduled is no longer within reference + dt (alarm
-    //      expired)
-    //   3. now is no longer within reference + dt (alarm expired)
-    //
-    // Simpler to check the non-expiring case first.
-    if ((now - alarm->reference >= scheduled - alarm->reference) &&
-        is_within(scheduled, alarm->reference, alarm->dt) &&
-        is_within(now, alarm->reference, alarm->dt)) {
-      // Nope, has not expired, nothing "after" this alarm has
-      // expired either, since we add alarms in expiration order.
+  for ( ; to_fire > 0; to_fire--) {
+    libtock_alarm_ticks_t* head = root_peek();
+    if (head == NULL) {
       break;
-    } else {
-      // Expired, add to `tocall` list.
-      root_pop();
-      alarm->next = NULL;
-      alarm->prev = tocall_last;
-      // If this expired, head must have also expired, so `tocall` and
-      // `tocall_last` are non-null, so just add to the end.
-      tocall_last->next = alarm;
+    }
+
+    libtock_alarm_command_read(&now);
+    if (remaining_ticks(head, now) > 0) {
+      // Not expired yet. As the list is ordered, no other alarm has
+      // expired.
+      break;
+    }
+
+    root_pop();
+    if (head->callback) {
+      uint32_t expiration = head->reference + head->dt;
+      head->callback(now, expiration, head->ud);
     }
   }
 
-  for (libtock_alarm_ticks_t* alarm = tocall; alarm != NULL; alarm = tocall) {
-    alarm->prev = NULL;
-    tocall      = alarm->next;
-    alarm->next = NULL;
-    if (alarm->callback) {
-      uint32_t expiration = alarm->reference + alarm->dt;
-      alarm->callback(now, expiration, alarm->ud);
-    }
-  }
-
-  head = root_peek();
+  // Make sure the kernel will notify us when the next alarm expires
+  // (immediately, if it already has).
+  libtock_alarm_ticks_t* head = root_peek();
   if (head != NULL) {
-    // TODO(alevy): At this point, is it possible we've wrapped so far
-    // past `reference` that we might end up delaying a technically
-    // expired alarm by another timer wrap? I think technically yes,
-    // though techincally the interface only guarantees alarms will
-    // delay *at least* `dt`, so more is fine, and we could be delayed
-    // arbitrarily long by the kernel anyway.
     libtock_alarm_command_set_absolute(head->reference, head->dt);
   }
 }
@@ -321,7 +225,11 @@ int libtock_alarm_at(uint32_t reference, uint32_t dt, libtock_alarm_callback cb,
 }
 
 void libtock_alarm_cancel(libtock_alarm_ticks_t* alarm) {
-  // Remove the canceled alarm from the list.
+  if (root != alarm && alarm->prev == NULL) {
+    // Not outstanding
+    return;
+  }
+
   if (alarm->prev != NULL) {
     alarm->prev->next = alarm->next;
   }
@@ -329,49 +237,17 @@ void libtock_alarm_cancel(libtock_alarm_ticks_t* alarm) {
     alarm->next->prev = alarm->prev;
   }
 
-  // Check if the canceled alarm is the active alarm. If not, we've already
-  // removed it from the list and that is all we need to do. If so, we need to
-  // make sure no upcall happens for the canceled alarm.
   if (root == alarm) {
-    // The canceled alarm is the active alarm. Update the active alarm to the
-    // next alarm to be fired.
     root = alarm->next;
-
-    // Now we need to ensure the canceled alarm can't cause an upcall. Since we
-    // have removed the canceled alarm from the list, any upcall it triggers
-    // will be unexpected by the rest of this library.
-
-    // First, make sure the alarm system doesn't generate any new upcalls by
-    // stopping the underlying alarm.
-    libtock_alarm_command_stop();
-
-    // Second, we need to ensure that any upcalls that may have been enqueued by
-    // the canceled alarm but haven't been delivered to this process yet are
-    // removed. This could have happened between when libtock_alarm_cancel() was
-    // called and when we stopped the underlying alarm in the kernel. We do this
-    // by re-setting or clearing the upcall. Any subscribe will clear any
-    // pending upcalls for the alarm.
-
-    // Check if there is a later alarm that we need to setup. This will affect
-    // how we call subscribe and whether we need to re-arm the alarm stack.
     if (root != NULL) {
-      // `root` is not NULL, so we need to setup the next alarm in the list to
-      // fire.
-
-      // Finish clearing any upcalls by re-subscribing.
-      libtock_alarm_set_upcall((subscribe_upcall*)alarm_upcall, NULL);
-
-      // Then re-arm the alarm.
       libtock_alarm_command_set_absolute(root->reference, root->dt);
     } else {
-      // We don't have any other alarm to set, but we finish clearing any
-      // pending upcalls by unsubscribing.
-      libtock_alarm_set_upcall(NULL, NULL);
+      // No outstanding alarms anymore, so stop the kernel alarm. An upcall
+      // may still have been queued already, `alarm_upcall` ignores it.
+      libtock_alarm_command_stop();
     }
   }
 
-  // Clear potential references to other alarms that may not exist if this alarm
-  // object is re-used.
   alarm->prev = NULL;
   alarm->next = NULL;
 }
