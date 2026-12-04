@@ -75,6 +75,10 @@ typedef struct alarm_data {
  * the alarm is outstanding. `reference` and `dt` are in terms of the tick
  * time.
  *
+ * `alarm` must not be outstanding (set and not yet fired or
+ * cancelled). To re-set a potentially outstanding alarm, cancel it
+ * first with `libtock_alarm_cancel`.
+ *
  * `reference` must not be in the future, i.e., it must be at or before the
  * current tick count (as returned by `libtock_alarm_command_read`), and less
  * than 2^32 ticks ago. Typically, it is either the current time or the
@@ -99,9 +103,13 @@ int libtock_alarm_at(uint32_t reference, uint32_t dt, libtock_alarm_callback cal
 
 /** \brief Cancels an existing alarm.
  *
- * The caller is responsible for freeing the `alarm_t`.
+ * Idempotency: Cancelling an alarm that has already fired or been
+ * cancelled has no effect.
  *
- * \param alarm
+ * The caller is responsible for freeing the `alarm`.
+ *
+ * \param alarm the alarm to cancel. It must be initialized: either zero
+ *        initialized or set with `libtock_alarm_at`.
  */
 void libtock_alarm_cancel(libtock_alarm_ticks_t* alarm);
 
@@ -128,8 +136,12 @@ int libtock_alarm_gettimeasticks(struct timeval* tv) __attribute__((nonnull));
 
 /** \brief Create a new alarm to fire in `ms` milliseconds.
  *
- * The `timer` parameter is allocated by the caller and must live as long as
+ * The `alarm` parameter is allocated by the caller and must live as long as
  * the alarm is outstanding.
+ *
+ * `alarm` must not be outstanding (set and not yet fired or cancelled). To
+ * re-set a potentially outstanding alarm, cancel it first with
+ * `libtock_alarm_ms_cancel`.
  *
  * This should be used for long periods. For more precision, but less time
  * range, use `alarm_at`.
@@ -147,6 +159,12 @@ int libtock_alarm_in_ms(uint32_t ms, libtock_alarm_callback cb, void* opaque, li
  * The `alarm` parameter is allocated by the caller and must live as long as
  * the repeating alarm is outstanding.
  *
+ * `alarm` must not be outstanding (set and not yet cancelled). To re-set a
+ * potentially outstanding alarm, cancel it first with
+ * `libtock_alarm_ms_cancel`. This includes from within `cb`: the next
+ * repetition is already set when `cb` runs, so changing the interval from
+ * `cb` requires cancelling `alarm` before calling this function again.
+ *
  * \param ms the interval to fire the alarm at in milliseconds.
  * \param cb a callback to be invoked when the alarm expires.
  * \param opaque pointer passed to the callback.
@@ -157,6 +175,10 @@ void libtock_alarm_repeating_every_ms(uint32_t ms, libtock_alarm_callback cb, vo
                                       libtock_alarm_t* alarm);
 
 /** \brief Cancels an existing alarm set in milliseconds.
+ *
+ * `alarm` must have been set with `libtock_alarm_in_ms` or
+ * `libtock_alarm_repeating_every_ms` (or be zero-initialized). Cancelling an
+ * alarm that has already fired or been cancelled has no effect.
  *
  * \param alarm to cancel.
  */
