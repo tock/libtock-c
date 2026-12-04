@@ -5,7 +5,20 @@
 #include "alarm.h"
 
 
-#define MAX_TICKS UINT32_MAX
+// Longest single alarm scheduled by `libtock_alarm_in_ms`. longer alarms
+// are split into several consecutive alarms.
+//
+// This is half of the 32-bit tick range, rather than the full
+// range. An alarm is recognized as expired by comparing the ticks
+// elapsed since its reference (`now - reference`, modulo 2^32) to its
+// `dt`. For an alarm with `dt` close to 2^32, even a slight delay in
+// handling its upcall makes `now - reference` wrap around, and the
+// alarm then appears to have almost 2^32 ticks left, delaying it and
+// every alarm queued behind it. Keeping alarms within half of the
+// range tolerates up to 2^31 ticks of late. That's ~2 seconds on a
+// 1GHz timer more than ~4 minutes on a more standard 10MHz or below
+// timer.
+#define MAX_TICKS (UINT32_MAX / 2)
 
 /** \brief Checks if `now` is between `reference` and `dt`, meaning
  *  the alarm has not yet expired.
