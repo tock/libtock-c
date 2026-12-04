@@ -114,67 +114,42 @@ uint32_t libtock_alarm_ticks_to_ms(uint32_t ticks) {
 
 static libtock_alarm_ticks_t* root = NULL;
 
+/** \brief Number of ticks until `alarm` expires, relative to `now`.
+ *
+ * Negative (or zero) if the alarm has expired.
+ */
+static int64_t remaining_ticks(const libtock_alarm_ticks_t* alarm, uint32_t now) {
+  uint32_t elapsed = now - alarm->reference;
+  return (int64_t)alarm->dt - (int64_t)elapsed;
+}
+
+/** \brief Insert `alarm` into the list of outstanding alarms, ordered by
+ * expiration time.
+ *
+ * Alarms with equal expirations are kept in insertion order.
+ */
 static void root_insert(libtock_alarm_ticks_t* alarm) {
-  // We want to insert the new alarm just before an existing alarm
-  // that should expire next after it, as `alarm_upcall` breaks as
-  // soon as it finds an alarm that should not fire yet. To do so, we
-  // need to account for an empty list, a non-empty list where the new
-  // alarm should be last, as well as computing relative expirations
-  // when alarm expirations may overflow the clock 0 or 1 times.
+  uint32_t now;
+  libtock_alarm_command_read(&now);
+  int64_t new_remaining = remaining_ticks(alarm, now);
 
-  if (root == NULL) {
-    root       = alarm;
-    root->next = NULL;
-    root->prev = NULL;
-    return;
-  }
-
-  // Compute the tick value at which the new alarm will expire.
-  uint32_t new_expiration = alarm->reference + alarm->dt;
-  // Determine whether the clock overflows before the new alarm
-  // expires. Because ticks are 32-bit, a clock can overflow at most
-  // once before a 32-bit alarm fires.
-  bool new_overflows = alarm->reference > (UINT32_MAX - alarm->dt);
-
-  libtock_alarm_ticks_t** cur = &root;
   libtock_alarm_ticks_t* prev = NULL;
-  while (*cur != NULL) {
-    // Compute the tick value at which this alarm will expire.
-    uint32_t cur_expiration = (*cur)->reference + (*cur)->dt;
-    // Determine whether the clock overflows before this alarm
-    // expires.
-    bool cur_overflows = (*cur)->reference > (UINT32_MAX - (*cur)->dt);
-
-    // This alarm (`cur`) happens after the new alarm (`alarm`) if:
-    //
-    // - both overflow or neither overflow and cur expiration is
-    //   larger than the new expiration
-    // - only cur overflows, cur's reference is before new reference
-    //   (both started this epoch, cur must expire next epoch)
-    // - only cur overflows, cur's reference is after new reference
-    //   (cur started in previous epoch, cur also must expire this
-    //   epoch) and cur's expiration is larger than the new
-    //   expiration.
-    //
-    // If the new alarm overflows and this alarm doesn't, this alarm
-    // happens _before_ the new alarm.
-    if (((cur_overflows == new_overflows) && (cur_expiration > new_expiration)) ||
-        (cur_overflows && ((*cur)->reference < alarm->reference || cur_expiration > new_expiration))) {
-      // insert before
-      libtock_alarm_ticks_t* tmp = *cur;
-      *cur        = alarm;
-      alarm->next = tmp;
-      alarm->prev = prev;
-      tmp->prev   = alarm;
-      return;
-    }
-    prev = *cur;
-    cur  = &prev->next;
+  libtock_alarm_ticks_t* cur  = root;
+  while (cur != NULL && remaining_ticks(cur, now) <= new_remaining) {
+    prev = cur;
+    cur  = cur->next;
   }
-  // didn't return, so prev points to the last in the list
-  prev->next  = alarm;
+
   alarm->prev = prev;
-  alarm->next = NULL;
+  alarm->next = cur;
+  if (cur != NULL) {
+    cur->prev = alarm;
+  }
+  if (prev != NULL) {
+    prev->next = alarm;
+  } else {
+    root = alarm;
+  }
 }
 
 static libtock_alarm_ticks_t* root_pop(void) {
