@@ -75,7 +75,16 @@ typedef struct alarm_data {
  * the alarm is outstanding. `reference` and `dt` are in terms of the tick
  * time.
  *
- * Alarms longer than 2^32 ticks should use `libtock_alarm_in_ms`.
+ * `reference` must not be in the future, i.e., it must be at or before the
+ * current tick count (as returned by `libtock_alarm_command_read`), and less
+ * than 2^32 ticks ago. Typically, it is either the current time or the
+ * expiration time of a previous alarm.
+ *
+ * Expiration is detected by comparing the ticks elapsed since `reference`
+ * (modulo 2^32) to `dt`, so an alarm is only recognized as expired if it is
+ * handled less than `2^32 - dt` ticks after it expires. Keep `dt` at or below
+ * 2^31 ticks to tolerate delays in handling it. Longer alarms should use
+ * `libtock_alarm_in_ms`, which splits them into shorter ones.
  *
  * \param reference the reference time from which the alarm is being set in ticks.
  * \param dt the time after reference that the alarm should fire in ticks.
