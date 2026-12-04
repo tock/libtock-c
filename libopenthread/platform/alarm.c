@@ -18,8 +18,8 @@ uint32_t prev_time_value;
 
 static bool pending_alarm_done_callback = false;
 
-static void alarm_done_callback(uint32_t __attribute__((unused)) now, 
-						   uint32_t __attribute__((unused)) scheduled, 
+static void alarm_done_callback(uint32_t __attribute__((unused)) now,
+						   uint32_t __attribute__((unused)) scheduled,
 						   void __attribute__((unused)) *aInstance) {
 	pending_alarm_done_callback = true;
 }
@@ -64,6 +64,9 @@ void otPlatAlarmMilliStartAt(otInstance *aInstance, uint32_t aT0, uint32_t aDt){
 	// milliseconds into clock ticks, the multiplication will overflow.
 	//
 	// OpenThread expects to be able to use the full 32 bit range in milliseconds.
+
+	// Cancel the alarm first in case it is still outstanding.
+	libtock_alarm_cancel(&alarm);
 	libtock_alarm_at(ref, dt, alarm_done_callback, (void *)aInstance, &alarm);
 }
 
