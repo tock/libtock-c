@@ -35,7 +35,7 @@ want to compile. The releases are listed
 
 Then:
 
-    $ make NEWLIB_VERSION=4.3.0.20230120
+    $ make NEWLIB_VERSION=4.6.0.20260123 PATCH_VERSION=1
 
 When the build finishes (it takes a while), a zip folder named
 `libtock-newlib-<version>.zip` will contain the built libraries. You can move
