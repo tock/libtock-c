@@ -138,12 +138,14 @@ void _start(void* app_start __attribute__((unused)),
 
     // 9. Read all app-accessible flash: [app_start , memop(6))
     // Flash length is not a startup argument, so we must use
-    // memop(6) to get the end of app flash first.
+// 9. Read all app-accessible flash: [app_start , memop(5))
+// Flash length is not a startup argument, so we must use
+// memop(5) to get the end of app flash first.
 #if defined(__thumb__)
     "movs r2, #9\n"
     "bl lld_print_r2\n"
 
-    "movs r0, #6\n"
+    "movs r0, #5\n"
     "movs r1, #0\n"
     "svc 5\n"
     "movs r11, r1\n"
@@ -162,7 +164,7 @@ void _start(void* app_start __attribute__((unused)),
     "li   a2, 9\n"
     "jal  ra, lld_print_a2\n"
 
-    "li   a0, 6\n"
+    "li   a0, 5\n"
     "li   a1, 0\n"
     "li   a4, 5\n"
     "ecall\n"
@@ -236,13 +238,13 @@ void _start(void* app_start __attribute__((unused)),
 #if defined(__thumb__)
     "lld_print_r2r3:\n"
     "movs r0, #8\n"       // LLD is driver number 8
-    "movs r1, #3\n"       // LLD Command 3: Print one number
+    "movs r1, #3\n"       // LLD Command 3: Print two numbers
     "svc 2\n"             // Invoke Command syscall
     "bx lr\n"             // Return.
 #else
     "lld_print_a2a3:\n"
     "li   a0, 8\n"       // LLD is driver number 8
-    "li   a1, 3\n"       // LLD Command 3: Print one number
+    "li   a1, 3\n"       // LLD Command 3: Print two numbers
     "li   a4, 2\n"       // Command is syscall 2
     "ecall\n"             // Invoke Command syscall
     "jr ra\n"             // Return.
