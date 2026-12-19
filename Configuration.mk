@@ -294,9 +294,9 @@ else ifeq ($(CC_rv32_version_major),13)
 else ifeq ($(CC_rv32_version_major),14)
   NEWLIB_VERSION_rv32 := 4.4.0.20231231
 else ifeq ($(CC_rv32_version_major),15)
-  NEWLIB_VERSION_rv32 := 4.6.0.20260123
+  NEWLIB_VERSION_rv32 := 4.6.0-g06add56f
 else
-  NEWLIB_VERSION_rv32 := 4.6.0.20260123
+  NEWLIB_VERSION_rv32 := 4.6.0-g06add56f
 endif
 NEWLIB_VERSION_rv32i    := $(NEWLIB_VERSION_rv32)
 NEWLIB_VERSION_rv32imc  := $(NEWLIB_VERSION_rv32)
@@ -458,9 +458,9 @@ endif
 
 # Match compiler version to support libtock-newlib versions.
 ifeq ($(CC_rv64_version_major),15)
-  NEWLIB_VERSION_rv64 := 4.6.0.20260123
+  NEWLIB_VERSION_rv64 := 4.6.0-g06add56f
 else
-  NEWLIB_VERSION_rv64 := 4.6.0.20260123
+  NEWLIB_VERSION_rv64 := 4.6.0-g06add56f
 endif
 NEWLIB_VERSION_rv64i    := $(NEWLIB_VERSION_rv64)
 NEWLIB_VERSION_rv64imc  := $(NEWLIB_VERSION_rv64)
@@ -587,9 +587,9 @@ else ifeq ($(CC_cortex-m_version_major),13)
 else ifeq ($(CC_cortex-m_version_major),14)
   NEWLIB_VERSION_cortex-m := 4.4.0.20231231
 else ifeq ($(CC_cortex-m_version_major),15)
-  NEWLIB_VERSION_cortex-m := 4.6.0.20260123
+  NEWLIB_VERSION_cortex-m := 4.6.0-g06add56f
 else
-  NEWLIB_VERSION_cortex-m := 4.6.0.20260123
+  NEWLIB_VERSION_cortex-m := 4.6.0-g06add56f
 endif
 NEWLIB_VERSION_cortex-m0 := $(NEWLIB_VERSION_cortex-m)
 NEWLIB_VERSION_cortex-m3 := $(NEWLIB_VERSION_cortex-m)

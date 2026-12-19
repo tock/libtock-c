@@ -13,6 +13,8 @@ elif [[ $NEWLIB_VERSION == "4.2.0.20211231" ]]; then
   NEWLIB_SHA="5916d76f1cc3c0f5487275823c85a9a9954edfa15f5706342ecb254d634ed559"
 elif [[ $NEWLIB_VERSION == "4.6.0.20260123" ]]; then
   NEWLIB_SHA="aed944a982783670c236e0f19622c25af6271a67d1dce1e304493ea613fafbc1"
+elif [[ $NEWLIB_VERSION == "4.6.0-g06add56f" ]]; then
+  NEWLIB_SHA="a4a7520af94c8b6fdfa08c12f1ec31fffc80407942f5e04ff6424220e2be548d"
 fi
 
 # Name of the pre-created compiled directories.
